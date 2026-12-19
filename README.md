@@ -10,6 +10,9 @@ In every repository that uses these hooks:
 - [pre-commit](https://pre-commit.com)
 - the Go toolchain (for `gofmt`)
 - [golangci-lint](https://golangci-lint.run) v2
+- [crlfmt](https://github.com/cockroachdb/crlfmt)
+  (`go install github.com/cockroachdb/crlfmt@latest`; the hook finds it on
+  PATH or in `go env GOPATH`/bin)
 
 ## Usage
 
@@ -30,19 +33,38 @@ repos:
 
 Runs on the Go files staged for commit; other files are ignored.
 
-1. Rewrites `interface{}` to `any` with `gofmt -w -r` (which also applies
+1. **Rejects formatting churn.** For every staged file that already exists
+   in HEAD, the HEAD and staged versions are formatted with `crlfmt` and
+   compared (ignoring blank lines). If the canonical forms match, the
+   commit only reformats existing code — lines split or joined, signatures
+   rewrapped, blank lines moved — and is rejected. A real change that also
+   buries more than 5 reformatting lines is rejected too. Existing code
+   keeps its layout, so any gofmt-legal style already in the repository
+   keeps working, including code written by others; new code is free to
+   use any preferred style.
+2. Rewrites `interface{}` to `any` with `gofmt -w -r` (which also applies
    standard formatting), then stages the rewritten files so the change
    lands in the commit.
-2. Runs `golangci-lint` on the same files with the shared rules from
+3. Formats brand-new files with `crlfmt` and stages them, so new code
+   starts from one canonical layout.
+4. Runs `golangci-lint` on the same files with the shared rules from
    [config/golang/golangci-lint.yml](config/golang/golangci-lint.yml):
    - function length at most 75 lines (`funlen`)
    - cyclomatic complexity at most 15 (`gocyclo`)
    - plus the golangci-lint standard linters
 
 Only the staged files are checked, so lint issues in the rest of the
-repository never block a commit. One caveat: the rewrite stages the full
-working-tree copy of a rewritten file, so unstaged edits in that same file
-are included in the commit.
+repository never block a commit. One caveat: the rewrite and new-file
+formatting stage the full working-tree copy of a rewritten file, so
+unstaged edits in that same file are included in the commit.
+
+Churn-detection notes:
+
+- `crlfmt` runs with `-formatonly`, so imports are grouped but never
+  added or removed; comment wording counts as a semantic change.
+- Comments and string literals are otherwise preserved as written, so
+  reflowing a long comment is not caught as churn.
+- A blocked commit can be forced through with `git commit --no-verify`.
 
 ## Repository layout
 

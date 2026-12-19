@@ -42,6 +42,15 @@ staged_blob() {
   git -C "$repo" show ":$file"
 }
 
+# commit_all <repo> <message>: commit everything, so later edits change
+# files that already exist in HEAD (churn detection only applies to those)
+commit_all() {
+  local repo="$1"
+
+  git -C "$repo" add -A
+  git -C "$repo" commit -qm "${2:-base}"
+}
+
 run_test() {
   local name="$1"
   shift
@@ -173,6 +182,123 @@ test_blocks_high_complexity() {
   fi
 }
 
+# --- churn detection ---------------------------------------------------------
+
+test_blocks_splitting_lines_of_existing_code() {
+  local repo="$WORK_DIR/churn-split"
+
+  setup_repo "$repo" || return 1
+  printf 'package main\n\nimport "context"\n\nfunc Foo(ctx context.Context, s string) {\n\t_ = s\n}\n' > "$repo/main.go"
+  commit_all "$repo" || return 1
+
+  printf 'package main\n\nimport "context"\n\nfunc Foo(\n\tctx context.Context,\n\ts string,\n) {\n\t_ = s\n}\n' > "$repo/main.go"
+  git -C "$repo" add main.go || return 1
+
+  if run_hook "$repo" main.go; then
+    echo "splitting lines of existing code should be rejected" >&2
+    return 1
+  fi
+
+  if staged_blob "$repo" main.go | grep -q '^func Foo(ctx context.Context, s string) {$'; then
+    echo "the hook must not silently reformat existing code" >&2
+    return 1
+  fi
+}
+
+test_blocks_joining_lines_of_existing_code() {
+  local repo="$WORK_DIR/churn-join"
+
+  setup_repo "$repo" || return 1
+  printf 'package main\n\nimport "context"\n\nfunc Foo(\n\tctx context.Context,\n\ts string,\n) {\n\t_ = s\n}\n' > "$repo/main.go"
+  commit_all "$repo" || return 1
+
+  printf 'package main\n\nimport "context"\n\nfunc Foo(ctx context.Context, s string) {\n\t_ = s\n}\n' > "$repo/main.go"
+  git -C "$repo" add main.go || return 1
+
+  if run_hook "$repo" main.go; then
+    echo "joining lines of existing code should be rejected" >&2
+    return 1
+  fi
+}
+
+test_blocks_blank_line_churn() {
+  local repo="$WORK_DIR/churn-blank"
+
+  setup_repo "$repo" || return 1
+  printf 'package main\n\nfunc A() {\n\t_ = 1\n}\n\nfunc B() {\n\t_ = 2\n}\n' > "$repo/main.go"
+  commit_all "$repo" || return 1
+
+  # removing the blank line between the functions is formatting-only churn
+  printf 'package main\n\nfunc A() {\n\t_ = 1\n}\nfunc B() {\n\t_ = 2\n}\n' > "$repo/main.go"
+  git -C "$repo" add main.go || return 1
+
+  if run_hook "$repo" main.go; then
+    echo "blank-line changes in existing code should be rejected" >&2
+    return 1
+  fi
+}
+
+test_allows_real_change_with_minor_reformat() {
+  local repo="$WORK_DIR/churn-minor"
+
+  setup_repo "$repo" || return 1
+  printf 'package main\n\nimport "context"\n\nfunc Foo(ctx context.Context, s string) {\n\t_ = s\n}\n' > "$repo/main.go"
+  commit_all "$repo" || return 1
+
+  # a new parameter plus a rewrap of the same signature: 4 churn lines,
+  # below the threshold
+  printf 'package main\n\nimport "context"\n\nfunc Foo(\n\tctx context.Context,\n\ts string,\n\tn int,\n) {\n\t_ = s\n\t_ = n\n}\n' > "$repo/main.go"
+  git -C "$repo" add main.go || return 1
+
+  run_hook "$repo" main.go || return 1
+}
+
+test_blocks_heavy_churn_mixed_into_real_change() {
+  local repo="$WORK_DIR/churn-heavy"
+  local base="package main"
+  local churned="package main"
+
+  setup_repo "$repo" || return 1
+  base="$base"$'\n\nfunc Foo() {\n\t_ = 1\n}\n'
+  for i in 1 2 3 4 5 6; do
+    base="$base"$'func Bar'"$i"$'(a int, b string) {\n\t_ = a\n\t_ = b\n}\n\n'
+  done
+  printf '%s' "$base" > "$repo/main.go"
+  commit_all "$repo" || return 1
+
+  churned="$churned"$'\n\nfunc Renamed() {\n\t_ = 1\n}\n'
+  for i in 1 2 3 4 5 6; do
+    churned="$churned"$'func Bar'"$i"$'(\n\ta int,\n\tb string,\n) {\n\t_ = a\n\t_ = b\n}\n\n'
+  done
+  printf '%s' "$churned" > "$repo/main.go"
+  git -C "$repo" add main.go || return 1
+
+  if run_hook "$repo" main.go; then
+    echo "heavy churn mixed into a real change should be rejected" >&2
+    return 1
+  fi
+}
+
+test_formats_new_files() {
+  local repo="$WORK_DIR/new-file"
+
+  setup_repo "$repo" || return 1
+  printf 'package main\n\nfunc Base() {\n\t_ = 1\n}\n' > "$repo/a.go"
+  commit_all "$repo" || return 1
+
+  # a brand-new file may be written in any gofmt-legal style; the hook
+  # canonicalizes it into the staged commit
+  printf 'package main\n\nimport "context"\n\nfunc New(\n\tctx context.Context,\n\ts string,\n) {\n\t_ = s\n}\n' > "$repo/b.go"
+  git -C "$repo" add b.go || return 1
+
+  run_hook "$repo" b.go || return 1
+
+  staged_blob "$repo" b.go | grep -q '^func New(ctx context.Context, s string) {$' || {
+    echo "new file should be staged in canonical form" >&2
+    return 1
+  }
+}
+
 # --- runner ------------------------------------------------------------------
 
 run_test "ignores non-Go files" test_ignores_non_go_files
@@ -181,6 +307,12 @@ run_test "leaves files outside the commit untouched" test_only_touches_passed_fi
 run_test "passes clean Go files unchanged" test_passes_clean_go_files
 run_test "blocks functions longer than 75 lines" test_blocks_long_functions
 run_test "blocks functions above cyclomatic complexity 15" test_blocks_high_complexity
+run_test "blocks splitting lines of existing code" test_blocks_splitting_lines_of_existing_code
+run_test "blocks joining lines of existing code" test_blocks_joining_lines_of_existing_code
+run_test "blocks blank-line churn in existing code" test_blocks_blank_line_churn
+run_test "allows a real change with minor reformatting" test_allows_real_change_with_minor_reformat
+run_test "blocks heavy churn mixed into a real change" test_blocks_heavy_churn_mixed_into_real_change
+run_test "formats new files with crlfmt" test_formats_new_files
 
 if ((failures > 0)); then
   echo "$failures test(s) failed" >&2
