@@ -22,7 +22,7 @@ in [.pre-commit-config.yaml.example](.pre-commit-config.yaml.example):
 ```yaml
 repos:
   - repo: https://github.com/saenaii/dev-hooks
-    rev: v0.1.0 # use a tag or commit
+    rev: v0.2.1 # use a tag or commit
     hooks:
       - id: golang-lint
 ```
@@ -43,9 +43,9 @@ Runs on the Go files staged for commit; other files are ignored.
    keeps working, including code written by others; new code is free to
    use any preferred style.
 2. Rewrites `interface{}` to `any` with `gofmt -w -r` (which also applies
-   standard formatting), then stages the rewritten files so the change
-   lands in the commit.
-3. Formats brand-new files with `crlfmt` and stages them, so new code
+   standard formatting), then updates only the index so the change lands in
+   the commit.
+3. Formats brand-new files with `crlfmt` and updates only the index, so new code
    starts from one canonical layout.
 4. Runs `golangci-lint` on the same files with the shared rules from
    [config/golang/golangci-lint.yml](config/golang/golangci-lint.yml):
@@ -75,6 +75,10 @@ Churn-detection notes:
 
 ## Development
 
+This repository also has a local pre-commit guard that rejects direct commits
+to `master`. Install it in this checkout with `pre-commit install`; it is not
+part of the hooks exposed to consuming repositories.
+
 Run the smoke tests:
 
     bash test/hooks/golang/lint_test.sh
@@ -82,3 +86,11 @@ Run the smoke tests:
 To add a hook for another language, add `hooks/<language>/<hook>.sh`,
 register it in [.pre-commit-hooks.yaml](.pre-commit-hooks.yaml), and put its
 shared configuration in `config/<language>/`.
+
+## Releases
+
+Closing a pull request as merged into `master` runs the release workflow. It
+creates and pushes an annotated tag for the merge commit: `feat:` titles bump
+the minor version, `!:` titles bump the major version, and other titles bump
+the patch version. GitHub branch protection should also require pull requests
+and block direct pushes to `master`; local hooks cannot enforce remote rules.
