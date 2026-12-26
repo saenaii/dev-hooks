@@ -88,14 +88,53 @@ test_rewrites_interface_to_any() {
 
   run_hook "$repo" main.go || return 1
 
-  grep -q "func Empty() any" "$repo/main.go" || {
-    echo "working tree copy should use any" >&2
+  grep -q "func Empty() interface{}" "$repo/main.go" || {
+    echo "hook should leave the working tree untouched" >&2
     return 1
   }
   staged_blob "$repo" main.go | grep -q "func Empty() any" || {
     echo "rewrite should be staged" >&2
     return 1
   }
+}
+
+test_preserves_unstaged_edits_while_rewriting_index() {
+  local repo="$WORK_DIR/unstaged-rewrite"
+
+  setup_repo "$repo" || return 1
+  printf 'package main\n\nfunc Empty() interface{} { return nil }\n' > "$repo/main.go"
+  git -C "$repo" add main.go || return 1
+  printf 'package main\n\nfunc Empty() interface{} { return nil }\n\n// unstaged note\n' > "$repo/main.go"
+
+  run_hook "$repo" main.go || return 1
+
+  staged_blob "$repo" main.go | grep -q "func Empty() any" || {
+    echo "index should contain the rewrite" >&2
+    return 1
+  }
+  grep -q "interface{}" "$repo/main.go" && grep -q "unstaged note" "$repo/main.go" || {
+    echo "unstaged working tree edits should remain untouched" >&2
+    return 1
+  }
+}
+
+test_lints_staged_content_not_worktree_content() {
+  local repo="$WORK_DIR/staged-lint"
+
+  setup_repo "$repo" || return 1
+  printf 'package main\n\nfunc Clean() string { return "ok" }\n' > "$repo/main.go"
+  git -C "$repo" add main.go || return 1
+  # This unstaged version violates funlen; the staged version remains clean.
+  {
+    echo 'package main'
+    echo
+    echo 'func Long() int {'
+    for _ in $(seq 1 80); do echo "\t_ = 1"; done
+    echo "\treturn 0"
+    echo "}"
+  } > "$repo/main.go"
+
+  run_hook "$repo" main.go
 }
 
 test_only_touches_passed_files() {
@@ -108,8 +147,8 @@ test_only_touches_passed_files() {
 
   run_hook "$repo" a.go || return 1
 
-  grep -q "func A() any" "$repo/a.go" || {
-    echo "passed file should be rewritten" >&2
+  staged_blob "$repo" a.go | grep -q "func A() any" || {
+    echo "passed file should be rewritten in the index" >&2
     return 1
   }
   grep -q "interface{}" "$repo/b.go" || {
@@ -302,7 +341,9 @@ test_formats_new_files() {
 # --- runner ------------------------------------------------------------------
 
 run_test "ignores non-Go files" test_ignores_non_go_files
-run_test "rewrites interface{} to any and restages" test_rewrites_interface_to_any
+run_test "rewrites interface{} to any in the index only" test_rewrites_interface_to_any
+run_test "preserves unstaged edits while rewriting the index" test_preserves_unstaged_edits_while_rewriting_index
+run_test "lints staged content instead of worktree content" test_lints_staged_content_not_worktree_content
 run_test "leaves files outside the commit untouched" test_only_touches_passed_files
 run_test "passes clean Go files unchanged" test_passes_clean_go_files
 run_test "blocks functions longer than 75 lines" test_blocks_long_functions
