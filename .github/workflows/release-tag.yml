@@ -1,0 +1,61 @@
+name: Release tag
+
+on:
+  pull_request:
+    types: [closed]
+    branches: [master]
+
+permissions:
+  contents: write
+
+concurrency:
+  group: release-tag-master
+  cancel-in-progress: false
+
+jobs:
+  tag:
+    if: github.event.pull_request.merged == true
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ github.event.pull_request.merge_commit_sha }}
+          fetch-depth: 0
+      - name: Create and push the next release tag
+        env:
+          PR_TITLE: ${{ github.event.pull_request.title }}
+          MERGE_SHA: ${{ github.event.pull_request.merge_commit_sha }}
+        run: |
+          set -euo pipefail
+
+          latest="$(git tag --list 'v[0-9]*' --sort=-version:refname | head -n 1)"
+          if [[ -z "$latest" || ! "$latest" =~ ^v([0-9]+)\.([0-9]+)\.([0-9]+)$ ]]; then
+            echo "Could not find a semantic version tag (found: ${latest:-none})" >&2
+            exit 1
+          fi
+          major="${BASH_REMATCH[1]}"
+          minor="${BASH_REMATCH[2]}"
+          patch="${BASH_REMATCH[3]}"
+
+          if [[ "$PR_TITLE" =~ ^[^[:space:]]+\!: ]]; then
+            major=$((major + 1))
+            minor=0
+            patch=0
+          elif [[ "$PR_TITLE" =~ ^feat(\([^)]*\))?: ]]; then
+            minor=$((minor + 1))
+            patch=0
+          else
+            patch=$((patch + 1))
+          fi
+
+          tag="v${major}.${minor}.${patch}"
+          if git rev-parse -q --verify "refs/tags/$tag" >/dev/null; then
+            echo "Refusing to move existing tag $tag" >&2
+            exit 1
+          fi
+
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git tag -a "$tag" "$MERGE_SHA" -m "Release $tag"
+          git push origin "$tag"
+          echo "Created $tag for $MERGE_SHA"

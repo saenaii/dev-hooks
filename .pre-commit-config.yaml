@@ -1,0 +1,11 @@
+# Repository-local checks. This guard is intentionally not exposed to
+# repositories consuming the shared hooks in .pre-commit-hooks.yaml.
+repos:
+  - repo: local
+    hooks:
+      - id: protect-master
+        name: protect-master
+        entry: hooks/git/protect-master.sh
+        language: script
+        always_run: true
+        pass_filenames: false
