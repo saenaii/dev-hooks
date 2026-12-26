@@ -53,10 +53,11 @@ Runs on the Go files staged for commit; other files are ignored.
    - cyclomatic complexity at most 15 (`gocyclo`)
    - plus the golangci-lint standard linters
 
-Only the staged files are checked, so lint issues in the rest of the
-repository never block a commit. One caveat: the rewrite and new-file
-formatting stage the full working-tree copy of a rewritten file, so
-unstaged edits in that same file are included in the commit.
+The hook checks a temporary checkout of the Git index, so lint sees the
+exact staged content even when the working tree has additional edits. Safe
+rewrites and formatting update only the index; unstaged working-tree edits
+are left untouched. Lint issues in files outside the staged set never block
+a commit.
 
 Churn-detection notes:
 

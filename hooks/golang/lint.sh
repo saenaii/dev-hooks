@@ -2,17 +2,15 @@
 #
 # Hook: golang-lint
 #
-# Lint the Go files that are staged for commit. The pre-commit framework
-# calls this script with the staged file paths; anything that is not an
-# existing Go file is ignored.
+# Lint the Go files that are staged for commit. All reads and rewrites happen
+# in a temporary checkout of the index, so unstaged worktree edits are safe.
 #
 # For every staged Go file we:
 #   1. reject formatting churn: a file that already exists in HEAD must
 #      keep its layout (line wrapping, blank lines); reformatting it
 #      belongs in a commit of its own
-#   2. rewrite `interface{}` to `any` with gofmt, then re-stage the file so
-#      the rewrite lands in the commit being created
-#   3. format brand-new files with crlfmt and re-stage them, so new code
+#   2. rewrite `interface{}` to `any` with gofmt and update only the index
+#   3. format brand-new files with crlfmt and update only the index, so new code
 #      starts from one canonical layout
 #   4. run golangci-lint with the shared rules from config/golang/
 
@@ -36,6 +34,7 @@ CHURN_MAX_LINES=5 # churn lines tolerated when a commit also has real edits
 CRLFMT_BIN=""
 
 CHURN_DIR="$(mktemp -d)"
+INDEX_DIR="$CHURN_DIR/index"
 trap 'rm -rf "$CHURN_DIR"' EXIT
 
 main() {
@@ -43,7 +42,7 @@ main() {
   local path
 
   for path in "$@"; do
-    if [[ "$path" == *.go && -f "$path" ]]; then
+    if [[ "$path" == *.go ]]; then
       go_files+=("$path")
     fi
   done
@@ -52,11 +51,20 @@ main() {
     exit 0
   fi
 
+  mkdir -p "$INDEX_DIR"
+  git checkout-index --all --prefix="$INDEX_DIR/"
+  local indexed_files=()
+  for path in "${go_files[@]}"; do
+    if [[ -f "$INDEX_DIR/$path" ]]; then
+      indexed_files+=("$path")
+    fi
+  done
+
   require_crlfmt
   detect_format_churn "${go_files[@]}"
   rewrite_interface_to_any "${go_files[@]}"
   canonicalize_new_files "${go_files[@]}"
-  run_golangci_lint "${go_files[@]}"
+  run_golangci_lint "${indexed_files[@]}"
 }
 
 require_crlfmt() {
@@ -77,14 +85,16 @@ require_crlfmt() {
   fi
 }
 
-# Rewrite `interface{}` to `any` in the given files and stage the result.
-# Only the files that actually change are rewritten and staged, so edits in
-# other files are never swept into the commit.
+# Rewrite `interface{}` to `any` in the index snapshot and write the result
+# back to the index without touching the worktree.
 rewrite_interface_to_any() {
   local formatted_files
   local file
 
-  formatted_files="$(gofmt -l -r "$GOFMT_REWRITE_RULE" "$@")"
+  local indexed_files=()
+  local original
+  for original in "$@"; do indexed_files+=("$INDEX_DIR/$original"); done
+  formatted_files="$(gofmt -l -r "$GOFMT_REWRITE_RULE" "${indexed_files[@]}")"
 
   if [[ -z "$formatted_files" ]]; then
     return 0
@@ -92,8 +102,8 @@ rewrite_interface_to_any() {
 
   while IFS= read -r file; do
     gofmt -w -r "$GOFMT_REWRITE_RULE" "$file"
-    git add "$file"
-    echo "golang-lint: gofmt fixed and staged $file"
+    update_index_file "${file#"$INDEX_DIR"/}" "$file"
+    echo "golang-lint: gofmt fixed and updated the index for ${file#"$INDEX_DIR"/}"
   done <<< "$formatted_files"
 }
 
@@ -141,7 +151,7 @@ detect_format_churn() {
     if ! git show "HEAD:$file" >"$base" 2>/dev/null; then
       continue # new file: its style is free
     fi
-    git show ":$file" >"$staged"
+    cp "$INDEX_DIR/$file" "$staged"
 
     if cmp -s "$base" "$staged"; then
       continue
@@ -178,7 +188,7 @@ detect_format_churn() {
 }
 
 # canonicalize_new_files <file>...: format files that do not exist in HEAD
-# with crlfmt and re-stage them, so new code starts from the canonical
+# with crlfmt and update the index, so new code starts from the canonical
 # layout. Files already in that layout are left untouched. Existing files
 # are never rewritten: their layout is protected by detect_format_churn.
 canonicalize_new_files() {
@@ -190,11 +200,12 @@ canonicalize_new_files() {
       continue
     fi
 
-    pending="$("$CRLFMT_BIN" -formatonly -wrap "$CRLFMT_WRAP" -diff "$file" 2>/dev/null || true)"
+    local indexed="$INDEX_DIR/$file"
+    pending="$("$CRLFMT_BIN" -formatonly -wrap "$CRLFMT_WRAP" -diff "$indexed" 2>/dev/null || true)"
     if [[ -n "$pending" ]]; then
-      "$CRLFMT_BIN" -formatonly -wrap "$CRLFMT_WRAP" -w "$file" >/dev/null
-      git add "$file"
-      echo "golang-lint: crlfmt formatted new file $file"
+      "$CRLFMT_BIN" -formatonly -wrap "$CRLFMT_WRAP" -w "$indexed" >/dev/null
+      update_index_file "$file" "$indexed"
+      echo "golang-lint: crlfmt formatted and updated the index for $file"
     fi
   done
 }
@@ -203,7 +214,20 @@ canonicalize_new_files() {
 # would print issue paths relative to it (a chain of "../"). Absolute paths
 # keep the output readable in every consumer repository.
 run_golangci_lint() {
-  golangci-lint run --config "$GOLANGCI_LINT_CONFIG" --path-mode abs "$@"
+  (cd "$INDEX_DIR" && golangci-lint run --config "$GOLANGCI_LINT_CONFIG" --path-mode abs "$@")
+}
+
+# update_index_file <repo-path> <snapshot-path>: replace one index entry
+# while preserving its mode and leaving the working tree untouched.
+update_index_file() {
+  local repo_path="$1"
+  local snapshot_path="$2"
+  local mode
+  local blob
+
+  mode="$(git ls-files --stage -- "$repo_path" | awk 'NR == 1 { print $1 }')"
+  blob="$(git hash-object -w "$snapshot_path")"
+  git update-index --cacheinfo "$mode,$blob,$repo_path"
 }
 
 main "$@"
