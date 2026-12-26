@@ -22,7 +22,7 @@ in [.pre-commit-config.yaml.example](.pre-commit-config.yaml.example):
 ```yaml
 repos:
   - repo: https://github.com/saenaii/dev-hooks
-    rev: v0.2.1 # use a tag or commit
+    rev: v0.3.0 # use a tag or commit
     hooks:
       - id: golang-lint
 ```
